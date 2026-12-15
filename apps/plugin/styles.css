@@ -38,3 +38,18 @@
 .sync-hub-log .sync-hub-log-error {
   color: var(--text-error);
 }
+
+.loro-sync-status {
+  display: grid;
+  gap: var(--size-4-1);
+  margin-block-start: var(--size-4-3);
+}
+
+.loro-sync-status progress {
+  width: min(100%, 12rem);
+}
+
+.loro-sync-status [hidden],
+.loro-sync-status .setting-item-description:empty {
+  display: none;
+}

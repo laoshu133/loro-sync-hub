@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@sync-hub/protocol": "workspace:*",
+    "fflate": "0.8.2",
     "loro-crdt": "catalog:"
   },
   "devDependencies": {

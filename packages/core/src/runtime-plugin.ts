@@ -1,4 +1,5 @@
 import { initSync } from "loro-crdt/web";
+import { gunzipSync } from "fflate";
 export { LoroDoc, VersionVector } from "loro-crdt/web";
 
 declare const LORO_WASM_GZIP_BASE64: string;
@@ -11,12 +12,8 @@ async function initializeLoro() {
   if (typeof DecompressionStream === "function") {
     const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip"));
     initSync({ module: await new Response(stream).arrayBuffer() });
-  } else if (typeof require === "function") {
-    // Only load the Node builtin when the host needs the desktop fallback.
-    const { gunzipSync } = require("zlib") as typeof import("node:zlib");
-    initSync({ module: gunzipSync(compressed) });
   } else {
-    throw new Error("This Obsidian WebView does not support gzip decompression.");
+    initSync({ module: gunzipSync(compressed) });
   }
 }
 

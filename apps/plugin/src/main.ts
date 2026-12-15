@@ -46,6 +46,7 @@ const RECONCILE_INTERVAL = 5 * 60_000;
 const CONFIG_SCAN_INTERVAL = 60_000;
 const DOCUMENT_CACHE_CAPACITY = 128;
 type FileStats = Pick<TFile["stat"], "mtime" | "size">;
+type SyncStatus = { text: string; running: boolean; lastSuccess?: Date };
 
 function sameStats(a: FileStats | undefined, b: FileStats) {
   return a?.mtime === b.mtime && a.size === b.size;
@@ -62,6 +63,9 @@ export default class SyncHubPlugin extends Plugin {
   private documentStoreId = "";
   private dataWrite = Promise.resolve();
   private syncing = false;
+  private manualSyncRequested = false;
+  private syncStatus: SyncStatus = { text: "Ready to sync.", running: false };
+  private readonly syncStatusListeners = new Set<(status: SyncStatus) => void>();
   private wakeAgain = false;
   private syncTimer?: ReturnType<typeof setTimeout>;
   private pendingImmediateSync = false;
@@ -69,7 +73,7 @@ export default class SyncHubPlugin extends Plugin {
   private readonly pendingWrites = new Map<string, string>();
   private readonly observed = new Map<string, string>();
   private readonly observedStats = new Map<string, FileStats>();
-  private readonly debouncers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly debouncers = new Map<string, { timer: ReturnType<typeof setTimeout>; run: () => Promise<void> }>();
   private readonly fileChains = new Map<string, Promise<void>>();
   private scanTimer?: ReturnType<typeof setInterval>;
   private scanOnFocus?: ReturnType<typeof setTimeout>;
@@ -149,6 +153,7 @@ export default class SyncHubPlugin extends Plugin {
           this.syncTimer = undefined;
           this.pendingImmediateSync = false;
           this.realtime?.pause();
+          this.updateSyncStatus("Offline. Sync resumes when you reconnect.");
         });
         this.registerDomEvent(window, "online", () => {
           this.realtime?.connect();
@@ -268,7 +273,7 @@ export default class SyncHubPlugin extends Plugin {
     this.unloaded = true;
     clearTimeout(this.syncTimer);
     clearTimeout(this.scanOnFocus);
-    for (const timer of this.debouncers.values()) clearTimeout(timer);
+    for (const { timer } of this.debouncers.values()) clearTimeout(timer);
     this.debouncers.clear();
     this.realtime?.stop();
     if (this.scanTimer) clearInterval(this.scanTimer);
@@ -286,7 +291,7 @@ export default class SyncHubPlugin extends Plugin {
     }
   }
 
-  private async openSyncLog() {
+  async openSyncLog() {
     const { workspace } = this.app;
     let [leaf] = workspace.getLeavesOfType(SYNC_LOG_VIEW);
     if (!leaf) {
@@ -300,19 +305,32 @@ export default class SyncHubPlugin extends Plugin {
     path = normalizeVaultPath(path);
     if (this.unloaded || this.switchingConnection || !this.reconciled || this.remoteApplying || !this.isSyncable(path)) return;
     this.pendingWrites.set(path, content);
-    const existing = this.debouncers.get(path);
-    if (existing) clearTimeout(existing);
-    this.debouncers.set(path, setTimeout(() => {
-      this.debouncers.delete(path);
-      this.serialize(path, async () => {
-        if (this.pendingWrites.get(path) !== content) return;
-        if (!await this.captureText(path, content)) return;
-        // Let the ensuing save event confirm the disk version. Keep the edit
-        // available for a remote update while Obsidian is still saving it.
-        const file = this.app.vault.getAbstractFileByPath(path);
-        if (file instanceof TFile) await this.captureFile(file);
-      });
-    }, 1000));
+    this.scheduleCapture(path, 1000, async () => {
+      if (this.pendingWrites.get(path) !== content) return;
+      if (!await this.captureText(path, content)) return;
+      // Keep the edit available for a remote update until Obsidian saves it.
+      const file = this.app.vault.getAbstractFileByPath(path);
+      if (file instanceof TFile) await this.captureFile(file);
+    });
+  }
+
+  private cancelCapture(path: string) {
+    clearTimeout(this.debouncers.get(path)?.timer);
+    this.debouncers.delete(path);
+  }
+
+  private scheduleCapture(path: string, delay: number, capture: () => Promise<void>) {
+    this.cancelCapture(path);
+    const run = () => {
+      this.cancelCapture(path);
+      return this.serialize(path, capture);
+    };
+    this.debouncers.set(path, { timer: setTimeout(() => void run(), delay), run });
+  }
+
+  private async flushCaptures() {
+    for (const { run } of this.debouncers.values()) void run();
+    await Promise.all(this.fileChains.values());
   }
 
   private serialize(path: string, work: () => Promise<unknown>): Promise<void> {
@@ -335,11 +353,7 @@ export default class SyncHubPlugin extends Plugin {
     this.observedStats.delete(path);
     const existing = this.debouncers.get(path);
     if (existing && this.pendingWrites.has(path)) return;
-    if (existing) clearTimeout(existing);
-    this.debouncers.set(path, setTimeout(() => {
-      this.debouncers.delete(path);
-      this.serialize(path, () => this.captureFile(file));
-    }, 100));
+    this.scheduleCapture(path, 100, () => this.captureFile(file));
   }
 
   private async captureText(path: string, content: string) {
@@ -388,8 +402,7 @@ export default class SyncHubPlugin extends Plugin {
     this.observed.delete(oldPath);
     this.observedStats.delete(oldPath);
     this.observedStats.delete(path);
-    clearTimeout(this.debouncers.get(oldPath));
-    this.debouncers.delete(oldPath);
+    this.cancelCapture(oldPath);
     const content = this.pendingWrites.get(oldPath);
     this.pendingWrites.delete(oldPath);
     if (!this.isSyncable(path) || this.isConfigPath(oldPath)) return;
@@ -412,8 +425,7 @@ export default class SyncHubPlugin extends Plugin {
     this.observed.delete(path);
     this.observedStats.delete(path);
     this.pendingWrites.delete(path);
-    clearTimeout(this.debouncers.get(path));
-    this.debouncers.delete(path);
+    this.cancelCapture(path);
     if (!this.isSyncable(path)) return;
     await this.enqueue({ operation: "delete", path });
   }
@@ -448,23 +460,40 @@ export default class SyncHubPlugin extends Plugin {
     }, delay === 0 ? 0 : pollDelay(delay, !!this.realtime?.isConnected, hidden));
   }
 
+  subscribeSyncStatus(listener: (status: SyncStatus) => void) {
+    this.syncStatusListeners.add(listener);
+    listener(this.syncStatus);
+    return () => { this.syncStatusListeners.delete(listener); };
+  }
+
+  private updateSyncStatus(text: string, running = false, lastSuccess = this.syncStatus.lastSuccess) {
+    this.syncStatus = { text, running, lastSuccess };
+    for (const listener of this.syncStatusListeners) listener(this.syncStatus);
+  }
+
   async sync(manual = false) {
-    if (this.unloaded || isOffline()) return;
+    if (this.unloaded) return;
+    if (isOffline()) {
+      this.updateSyncStatus("Offline. Sync resumes when you reconnect.");
+      return;
+    }
     if (this.switchingConnection || this.historyBlocked) {
-      if (manual && this.historyBlocked) this.report("Sync is paused", "Check the vault connection and server backup.");
+      this.updateSyncStatus(this.historyBlocked ? "Sync paused. Check the vault connection and server backup." : "Applying the vault connection…");
       return;
     }
     if (this.syncing) {
-      if (manual) this.log.write("info", "Sync already running.");
+      if (manual) this.manualSyncRequested = true;
       this.wakeAgain = true;
-      return;
+      return manual ? this.syncingPromise : undefined;
     }
     if (!this.settings.serverUrl || !this.settings.vaultName || !this.settings.apiKey) {
-      if (manual) this.report("Sync could not start", "Configure the server URL, vault, and API key in plugin settings.");
+      this.updateSyncStatus("Set the server URL, vault, and API key to sync.");
       return;
     }
     if (this.syncingPromise) return this.syncingPromise;
     this.syncing = true;
+    this.manualSyncRequested = manual;
+    this.updateSyncStatus("Syncing…", true);
     if (manual) this.log.write("info", "Manual sync started.");
     this.syncingPromise = this.runSync(manual);
     return this.syncingPromise;
@@ -479,7 +508,22 @@ export default class SyncHubPlugin extends Plugin {
       if (this.settings.initialMerge && !this.switchingConnection) await this.mergeInitialFiles(this.settings.initialMerge);
       do {
         this.wakeAgain = false;
-        if (this.unloaded || this.switchingConnection || isOffline()) return;
+        if (this.unloaded || this.switchingConnection) return;
+        if (isOffline()) {
+          this.updateSyncStatus("Offline. Sync resumes when you reconnect.");
+          return;
+        }
+        if (this.manualSyncRequested) {
+          this.manualSyncRequested = false;
+          manual = true;
+          this.updateSyncStatus("Preparing local changes…", true);
+          await this.flushCaptures();
+        }
+        if (this.unloaded || this.switchingConnection) return;
+        if (isOffline()) {
+          this.updateSyncStatus("Offline. Sync resumes when you reconnect.");
+          return;
+        }
         const events = this.reconciled ? this.outbox?.pending() ?? [] : [];
         if (events.length) await this.checkpoints?.flush();
         const cursorBefore = this.settings.cursor;
@@ -491,6 +535,7 @@ export default class SyncHubPlugin extends Plugin {
             this.historyBlocked = true;
             this.report("Sync is paused", error ?? "Check the vault connection and server backup.");
             this.statusBar?.setText("Sync Hub: check connection");
+            this.updateSyncStatus("Sync paused. Check the vault connection and server backup.");
             this.realtime?.stop();
             return;
           }
@@ -530,6 +575,7 @@ export default class SyncHubPlugin extends Plugin {
         if (settingsChanged) {
           await this.persistSyncProgress({ cursor, cursorEventId, expectEmpty: undefined });
         }
+        if (accepted || received) this.updateSyncStatus(`Syncing… ${accepted} sent, ${received} received.`, true);
         if (!this.reconciled && !result.hasMore && !this.switchingConnection) {
           this.reconciled = true;
           await this.reconcileLocalVault();
@@ -542,24 +588,29 @@ export default class SyncHubPlugin extends Plugin {
         pollAfter = result.pollAfterMs;
         this.fallbackPollAfter = realtimeConnected ? Math.min(pollAfter, 5000) : pollAfter;
       } while (this.wakeAgain);
+      const summary = accepted || received ? `${accepted} changes sent, ${received} received.` : "No changes to sync.";
       if (manual || firstSync || this.syncFailed || accepted || received) {
-        const summary = accepted || received ? `${accepted} changes sent, ${received} received.` : "No changes to sync.";
         this.log.write("info", `Sync completed. ${summary}`);
       }
       this.syncFailed = false;
       if (this.reconciled && !this.switchingConnection && !this.unloaded && !isOffline()) {
         await this.publishObsidianConfig(manual || accepted > 0 || received > 0);
       }
+      if (!isOffline() && !this.switchingConnection) this.updateSyncStatus(`Synced. ${summary}`, false, new Date());
       this.scheduleSync(this.wakeAgain || this.outbox?.pending().length ? 0
         : this.realtime?.isConnected ? pollAfter : this.fallbackPollAfter);
     } catch (error) {
       this.syncFailed = true;
       this.report("Sync failed (retrying in 15 seconds)", error);
       this.statusBar?.setText("Sync Hub: retrying");
+      const detail = this.errorMessage(error);
+      this.updateSyncStatus(`Sync failed. ${this.settings.apiKey ? detail.replaceAll(this.settings.apiKey, "[redacted]") : detail}`);
       this.scheduleSync(15000);
     } finally {
       this.syncing = false;
       this.syncingPromise = undefined;
+      if (this.syncStatus.running) this.updateSyncStatus("Sync paused.");
+      if (this.manualSyncRequested && !this.unloaded && !this.switchingConnection && !isOffline()) void this.sync(true);
     }
   }
 
@@ -568,8 +619,7 @@ export default class SyncHubPlugin extends Plugin {
     this.remoteApplying = true;
     try {
     if (event.operation === "rename" && event.oldPath) {
-      clearTimeout(this.debouncers.get(event.oldPath));
-      this.debouncers.delete(event.oldPath);
+      this.cancelCapture(event.oldPath);
       await this.fileChains.get(event.oldPath);
       const source = this.app.vault.getAbstractFileByPath(event.oldPath);
       const previous = this.observed.get(event.oldPath);
@@ -603,9 +653,7 @@ export default class SyncHubPlugin extends Plugin {
     if (event.kind === "text") {
       const localEdit = this.pendingWrites.get(event.path);
       if (localEdit !== undefined) {
-        const timer = this.debouncers.get(event.path);
-        if (timer) clearTimeout(timer);
-        this.debouncers.delete(event.path);
+        this.cancelCapture(event.path);
         await this.fileChains.get(event.path);
         if (!await this.captureText(event.path, localEdit)) throw new Error("Could not capture the pending local edit.");
         this.pendingWrites.delete(event.path);
@@ -799,6 +847,7 @@ export default class SyncHubPlugin extends Plugin {
       this.reconciled = false;
       this.syncCompleted = false;
       this.syncFailed = false;
+      this.syncStatus = { text: "Ready to sync.", running: false };
       this.historyBlocked = false;
       this.connectRealtime();
       return true;
@@ -993,13 +1042,37 @@ export default class SyncHubPlugin extends Plugin {
 }
 
 class SyncHubSettingTab extends PluginSettingTab {
+  private unsubscribeSyncStatus?: () => void;
+
   constructor(app: App, private readonly plugin: SyncHubPlugin) { super(app, plugin); }
   display() {
     const { containerEl } = this;
     containerEl.empty();
     this.renderConnection(containerEl);
-    new Setting(containerEl).addButton((button) => button.setButtonText("Sync now").onClick(() => void this.plugin.sync(true)));
+    const status = containerEl.createDiv({ cls: "loro-sync-status" });
+    const message = status.createDiv({ cls: "setting-item-description", attr: { role: "status" } });
+    const lastSuccess = status.createDiv({ cls: "setting-item-description" });
+    const progress = status.createEl("progress", { attr: { "aria-label": "Sync in progress" } });
+    const controls = new Setting(containerEl);
+    controls.addButton((sync) => {
+      this.unsubscribeSyncStatus?.();
+      this.unsubscribeSyncStatus = this.plugin.subscribeSyncStatus((state) => {
+        message.setText(state.text);
+        lastSuccess.setText(state.lastSuccess ? `Last successful sync · ${state.lastSuccess.toLocaleString()}` : "");
+        progress.hidden = !state.running;
+        sync.setDisabled(state.running);
+        sync.setButtonText(state.running ? "Syncing…" : "Sync now");
+      });
+      sync.onClick(() => void this.plugin.sync(true));
+    });
+    controls.addButton((button) => button.setButtonText("Open sync log")
+      .onClick(() => this.plugin.openSyncLog()));
     new Setting(containerEl).setName("Excluded paths").setDesc("One gitignore-style rule per line. Changes affect future synchronization.").addTextArea((text) => text.setValue(this.plugin.settings.exclusionRules).onChange(async (value) => { this.plugin.setExclusionRules(value); await this.plugin.saveSettings(); }));
+  }
+
+  hide() {
+    this.unsubscribeSyncStatus?.();
+    this.unsubscribeSyncStatus = undefined;
   }
 
   private renderConnection(container: HTMLElement) {

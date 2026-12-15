@@ -7,10 +7,10 @@ on:
       - apps/plugin/**
       - packages/core/**
       - packages/protocol/**
+      - manifest.json
       - .github/workflows/release-plugin.yml
     tags:
-      - 'v*'
-      - 'plugin-v*'
+      - '[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
 
 permissions:
@@ -42,7 +42,7 @@ jobs:
           RELEASE_DIR: ${{ runner.temp }}/obsidian-sync-hub
         run: |
           mkdir -p "$RELEASE_DIR"
-          cp apps/plugin/{main.js,manifest.json,styles.css} "$RELEASE_DIR/"
+          cp manifest.json apps/plugin/{main.js,styles.css} "$RELEASE_DIR/"
           cd "$RELEASE_DIR"
           zip -q obsidian-sync-hub.zip main.js manifest.json styles.css
           node --input-type=module <<'JS'
@@ -62,15 +62,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_DIR: ${{ runner.temp }}/obsidian-sync-hub
         run: |
-          version=$(node -p 'require("./apps/plugin/manifest.json").version')
-          tag="v$version"
+          tag=$(node -p 'require("./manifest.json").version')
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            tag="$GITHUB_REF_NAME"
+            if [[ "$GITHUB_REF_NAME" != "$tag" ]]; then
+              echo "Release tag must match manifest version $tag."
+              exit 1
+            fi
           else
             tag_ref="refs/tags/$tag"
             remote_tag=$(git ls-remote --refs origin "$tag_ref" | cut -f1)
-            # An unchanged manifest version republishes its release for the new commit.
-            git push --force-with-lease="$tag_ref:$remote_tag" origin "$GITHUB_SHA:$tag_ref"
+            if [[ -n "$remote_tag" && "$remote_tag" != "$GITHUB_SHA" ]]; then
+              echo "Version $tag has already been released. Bump the manifest version to publish."
+              exit 0
+            fi
+            git push origin "$GITHUB_SHA:$tag_ref"
           fi
 
           assets=("$RELEASE_DIR"/{main.js,manifest.json,styles.css,obsidian-sync-hub.zip,release.json})
@@ -79,5 +84,5 @@ jobs:
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --latest
           else
             gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
-              --verify-tag --title "Obsidian Sync Hub $version" --generate-notes --latest
+              --verify-tag --title "Loro Sync Hub $tag" --generate-notes --latest
           fi

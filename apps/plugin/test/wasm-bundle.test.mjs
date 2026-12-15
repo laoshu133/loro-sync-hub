@@ -1,4 +1,4 @@
-import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import esbuild from "esbuild";
 import { beforeAll, expect, it, vi } from "vitest";
@@ -6,6 +6,7 @@ import { pluginBuildOptions } from "../esbuild.config.mjs";
 import * as obsidian from "./obsidian";
 
 let bundle;
+const manifest = JSON.parse(readFileSync(new URL("../../../manifest.json", import.meta.url), "utf8"));
 
 beforeAll(async () => {
   const { outputFiles } = await esbuild.build({ ...pluginBuildOptions(true), write: false });
@@ -15,14 +16,12 @@ beforeAll(async () => {
   bundle = outputFiles[0].text;
 });
 
-it.each([["WebView", DecompressionStream], ["desktop fallback", undefined]])(
+it.each([["WebView", DecompressionStream], ["WebView without DecompressionStream", undefined]])(
   "initializes the compressed bundle and exchanges Loro snapshots and updates in %s",
   async (_host, decompress) => {
     const module = { exports: {} };
-    const nodeRequire = createRequire(import.meta.url);
     const require = vi.fn((id) => {
       if (id === "obsidian") return obsidian;
-      if (id === "zlib" && !decompress) return nodeRequire(id);
       throw new Error(`Unexpected module in the plugin bundle: ${id}`);
     });
     runInNewContext(bundle, {
@@ -32,7 +31,7 @@ it.each([["WebView", DecompressionStream], ["desktop fallback", undefined]])(
     const first = new Plugin();
     Object.assign(first, {
       app: { workspace: { onLayoutReady() {} }, vault: { configDir: ".obsidian" } },
-      manifest: { id: "obsidian-sync-hub" },
+      manifest,
       loadData: async () => null,
       addStatusBarItem: () => ({ setText() {} }),
       addSettingTab() {},
@@ -54,6 +53,6 @@ it.each([["WebView", DecompressionStream], ["desktop fallback", undefined]])(
     expect(replica.text("note.md")).toBe("base plus local");
     documents.clear();
     replica.clear();
-    expect(require.mock.calls.flat().filter((id) => id !== "obsidian")).toEqual(decompress ? [] : ["zlib"]);
+    expect(require.mock.calls.flat().filter((id) => id !== "obsidian")).toEqual([]);
   },
 );

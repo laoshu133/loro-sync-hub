@@ -1,6 +1,12 @@
-# Obsidian Sync Hub
+# Loro Sync Hub
 
 Self-hosted, local-first synchronization and web editing for Obsidian vaults.
+
+## Install the plugin
+
+Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](https://github.com/laoshu133/obsidian-sync-hub/releases/latest). Put them in `.obsidian/plugins/loro-sync-hub/` in the vault, then enable **Loro Sync Hub** in Obsidian's Community plugins settings. To upgrade an existing installation of Obsidian Sync Hub, follow the [migration steps](apps/server/public/downloads/obsidian-sync-hub/setup.md#upgrade-from-obsidian-sync-hub) first.
+
+The plugin requires an account on a Sync Hub server to create a remote vault and generate a device API key. The device key authenticates the plugin to the server you configure. The plugin sends note changes, attachments, their paths, and supported Obsidian configuration (such as workspace layouts and template settings) over the network to that server. The plugin stores the device key locally and keeps its connection data and Loro snapshots in the plugin directory.
 
 ## Scope
 
@@ -36,9 +42,9 @@ npm run dev
 
 Run `pnpm typecheck`, `pnpm test`, and `pnpm build` to check changes.
 
-The plugin build produces `apps/plugin/main.js`. Install it alongside `manifest.json` and `styles.css` in a test vault's `.obsidian/plugins/obsidian-sync-hub/` directory.
+The plugin build produces `apps/plugin/main.js`. Install it alongside the root `manifest.json` and `apps/plugin/styles.css` in a test vault's `.obsidian/plugins/loro-sync-hub/` directory.
 
-Run **Obsidian Sync Hub: Open sync log** from the Obsidian command palette to view sync results and failures. Select **Errors only** to filter the panel or use **Clear all log entries** to empty it. It keeps the latest 200 entries for the current plugin session.
+The plugin settings show the sync status above **Sync now**. Use **Open sync log** to see recent results and failures. The log keeps up to 200 entries for the current plugin session.
 
 ## Architecture
 

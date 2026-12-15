@@ -128,6 +128,43 @@ it("sends realtime status and keeps idle polls write-free while WS is connected"
   expect(prepare.saveData).toHaveBeenCalledOnce();
 });
 
+it("shows manual sync progress, flushes the editor debounce and reports completion", async () => {
+  vi.useFakeTimers();
+  const { plugin, prepare } = fixture();
+  plugin.settings = { ...plugin.settings, serverUrl: "https://example.test", vaultName: "vault", apiKey: "key" };
+  prepare.app = { vault: { configDir: ".obsidian", getAbstractFileByPath: () => null } };
+  prepare.reconciled = true;
+  prepare.syncCompleted = true;
+  prepare.captureText = vi.fn(async () => true);
+  prepare.publishObsidianConfig = vi.fn(async () => {});
+  const listener = vi.fn();
+  const unsubscribe = plugin.subscribeSyncStatus(listener);
+  prepare.http = vi.fn(async () => {
+    expect(prepare.captureText).toHaveBeenCalledExactlyOnceWith("note.md", "pending edit");
+    return { status: 200, json: { accepted: ["one"], duplicate: [], events: [], cursor: 0, pollAfterMs: 5000 } };
+  });
+
+  prepare.scheduleEditor("note.md", "pending edit");
+  const pending = plugin.sync(true);
+  expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ running: true, text: "Preparing local changes…" }));
+  await pending;
+  expect(listener).toHaveBeenCalledWith(expect.objectContaining({ running: true, text: "Syncing… 1 sent, 0 received." }));
+  expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ running: false, lastSuccess: expect.any(Date) }));
+  unsubscribe();
+});
+
+it("shows why manual sync cannot start when offline", async () => {
+  vi.stubGlobal("navigator", { onLine: false });
+  const { plugin, prepare } = fixture();
+  const listener = vi.fn();
+  const unsubscribe = plugin.subscribeSyncStatus(listener);
+  prepare.http = vi.fn();
+  await plugin.sync(true);
+  expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ running: false, text: expect.stringContaining("Offline") }));
+  expect(prepare.http).not.toHaveBeenCalled();
+  unsubscribe();
+});
+
 it("only loads snapshots needed for outbox recovery or document access and merges after eviction", async () => {
   vi.useFakeTimers();
   const { prepare } = fixture();

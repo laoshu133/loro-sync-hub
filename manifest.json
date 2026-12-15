@@ -1,0 +1,9 @@
+{
+  "id": "loro-sync-hub",
+  "name": "Loro Sync Hub",
+  "version": "0.1.1",
+  "minAppVersion": "1.15.1",
+  "description": "Sync vaults with a self-hosted server, merge concurrent edits, and edit notes on the web.",
+  "author": "Loro Sync Hub contributors",
+  "isDesktopOnly": false
+}

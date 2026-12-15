@@ -37,7 +37,7 @@ export function reconcileDocument(doc: LoroDoc, previous: string, next: string):
 
 export function validateDocumentPath(path: string): string {
   const normalized = normalizeVaultPath(path);
-  if (normalized.includes("/.obsidian/plugins/obsidian-sync-hub/")) {
+  if (/(^|\/)\.obsidian\/plugins\/(obsidian-sync-hub|loro-sync-hub)\//.test(normalized)) {
     throw new Error("Plugin private state cannot be synchronized");
   }
   return normalized;

@@ -1,9 +1,0 @@
-{
-  "id": "obsidian-sync-hub",
-  "name": "Obsidian Sync Hub",
-  "version": "0.1.0",
-  "minAppVersion": "1.8.7",
-  "description": "Local-first vault synchronization with automatic merging and web editing.",
-  "author": "Obsidian Sync Hub contributors",
-  "isDesktopOnly": false
-}
