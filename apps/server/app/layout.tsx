@@ -6,7 +6,7 @@ import "@fontsource/inter/latin-700.css";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Obsidian Sync Hub",
+  title: "Loro Sync Hub",
   icons: { icon: { url: "/sync-hub-mark.svg", type: "image/svg+xml" } },
   description: "Self-hosted sync and web editing for Obsidian vaults",
 };

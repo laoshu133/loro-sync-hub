@@ -35,7 +35,7 @@ export default async function KeysPage() {
       <section id="connect-obsidian" className={surface.panel}>
         <h2>Connect Obsidian</h2>
         <ol className={surface.guide}>
-          <li>Download the latest plugin from <a className={surface.inlineLink} href="https://github.com/laoshu133/obsidian-sync-hub/releases/latest">GitHub Releases</a> and follow the <a className={surface.inlineLink} href="/downloads/obsidian-sync-hub/setup.md">setup guide</a>.</li>
+          <li>Download the latest plugin from <a className={surface.inlineLink} href="https://github.com/laoshu133/loro-sync-hub/releases/latest">GitHub Releases</a> and follow the <a className={surface.inlineLink} href="/downloads/obsidian-sync-hub/setup.md">setup guide</a>.</li>
           <li>Select the vaults this device can access, then generate and copy its key.</li>
           <li>In the plugin, enter this server’s base URL and the device key. Select a vault and choose <strong>Apply connection</strong>.</li>
           <li>Use <strong>Open sync log</strong> to check synchronization.</li>

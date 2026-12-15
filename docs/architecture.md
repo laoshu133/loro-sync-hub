@@ -1,8 +1,8 @@
-# Obsidian Sync Hub architecture
+# Loro Sync Hub architecture
 
 ## Product
 
-Obsidian Sync Hub provides local-first sync and web editing for Obsidian vaults. It is not an Obsidian desktop streaming container and does not require a long-lived connection for correctness.
+Loro Sync Hub provides local-first sync and web editing for Obsidian vaults. It is not an Obsidian desktop streaming container and does not require a long-lived connection for correctness.
 
 ## Components
 

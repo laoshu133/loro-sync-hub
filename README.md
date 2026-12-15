@@ -1,10 +1,10 @@
-# Loro Sync Hub
+# Loro Sync Hub for Obsidian
 
 Self-hosted, local-first synchronization and web editing for Obsidian vaults.
 
 ## Install the plugin
 
-Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](https://github.com/laoshu133/obsidian-sync-hub/releases/latest). Put them in `.obsidian/plugins/loro-sync-hub/` in the vault, then enable **Loro Sync Hub** in Obsidian's Community plugins settings. To upgrade an existing installation of Obsidian Sync Hub, follow the [migration steps](apps/server/public/downloads/obsidian-sync-hub/setup.md#upgrade-from-obsidian-sync-hub) first.
+Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](https://github.com/laoshu133/loro-sync-hub/releases/latest). Put them in `.obsidian/plugins/loro-sync-hub/` in the vault, then enable **Loro Sync Hub** in Obsidian's Community plugins settings. To upgrade an existing installation of Obsidian Sync Hub, follow the [migration steps](apps/server/public/downloads/obsidian-sync-hub/setup.md#upgrade-from-obsidian-sync-hub) first.
 
 The plugin requires an account on a Sync Hub server to create a remote vault and generate a device API key. The device key authenticates the plugin to the server you configure. The plugin sends note changes, attachments, their paths, and supported Obsidian configuration (such as workspace layouts and template settings) over the network to that server. The plugin stores the device key locally and keeps its connection data and Loro snapshots in the plugin directory.
 

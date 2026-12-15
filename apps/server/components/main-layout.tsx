@@ -58,7 +58,7 @@ export function MainLayout({ children, username, vaultIds }: {
     <div className={styles.layout}>
       <nav className={styles.navigation} aria-label="Workspace">
         <div className={styles.top}>
-          <ShellLink className={styles.control} href="/" title="Vaults" aria-label="Obsidian Sync Hub home" aria-current={path === "/" ? "page" : undefined}>
+          <ShellLink className={styles.control} href="/" title="Vaults" aria-label="Loro Sync Hub home" aria-current={path === "/" ? "page" : undefined}>
             <BrandLogo />
           </ShellLink>
           {selectedId && <VaultRibbon vaultId={selectedId} editor={editor?.vaultId === routeVaultId ? editor : null} />}

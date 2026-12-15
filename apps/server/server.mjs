@@ -27,5 +27,5 @@ server.on("upgrade", (request, socket, head) => {
 const retentionTimer = setInterval(() => void runRetention().catch(console.error), 60 * 60 * 1000);
 retentionTimer.unref();
 server.listen(port, "0.0.0.0", () => {
-  console.log(`Obsidian Sync Hub listening on http://0.0.0.0:${port}`);
+  console.log(`Loro Sync Hub listening on http://0.0.0.0:${port}`);
 });
