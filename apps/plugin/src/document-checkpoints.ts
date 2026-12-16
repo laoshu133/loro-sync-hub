@@ -1,4 +1,4 @@
-import { hashContent } from "@sync-hub/protocol";
+import { configObject, hashContent } from "@sync-hub/protocol";
 import type { DataAdapter } from "obsidian";
 
 type SnapshotAdapter = Pick<DataAdapter, "exists" | "mkdir" | "process" | "read" | "remove" | "rename" | "write">;
@@ -23,7 +23,7 @@ export class SnapshotFiles {
   async read(path: string): Promise<string | undefined> {
     const file = await this.file(path);
     if (!await this.adapter.exists(file)) return;
-    const stored = JSON.parse(await this.adapter.read(file));
+    const stored = configObject(JSON.parse(await this.adapter.read(file)));
     if (stored?.path !== path || typeof stored.snapshot !== "string" || !stored.snapshot) {
       throw new Error(`Invalid document snapshot: ${file}`);
     }

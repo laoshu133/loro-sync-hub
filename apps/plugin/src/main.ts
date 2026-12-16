@@ -1,6 +1,6 @@
 import { ensureLoroReady, Outbox, VaultDocuments, type OutboxStorage } from "@sync-hub/core/plugin";
-import { hashContent, IgnoreRules, isTextPath, normalizeName, normalizeVaultPath, type ExchangeResponse, type StoredSyncEvent, type SyncEvent } from "@sync-hub/protocol";
-import { type ButtonComponent, MarkdownView, Modal, Notice, Platform, Plugin, PluginSettingTab, requestUrl, Setting, TFile, type App } from "obsidian";
+import { configObject, hashContent, IgnoreRules, isTextPath, normalizeName, normalizeVaultPath, type StoredSyncEvent, type SyncEvent } from "@sync-hub/protocol";
+import { type ButtonComponent, MarkdownView, Modal, Notice, Platform, Plugin, PluginSettingTab, requestUrl, Setting, TFile, type App, type TAbstractFile } from "obsidian";
 import { RealtimeConnection } from "./realtime";
 import { checkManualVault, hasRemoteCheckpoint, listRemoteVaults, normalizeServerUrl, type RemoteVault } from "./connection";
 import { conflictCopyPath, mergeStrategies, RemoteVaultContents, type MergeStrategy } from "./initial-merge";
@@ -8,6 +8,7 @@ import { readConfigChanges } from "./obsidian-config";
 import { SYNC_LOG_VIEW, SyncLog, SyncLogView } from "./sync-log";
 import { DocumentCheckpoints, SnapshotFiles } from "./document-checkpoints";
 import { isOffline, pollDelay } from "./sync-timing";
+import { parseExchangeResponse, parseSyncPage } from "./sync-response";
 
 interface Settings {
   serverUrl: string;
@@ -73,6 +74,7 @@ export default class SyncHubPlugin extends Plugin {
   private readonly pendingWrites = new Map<string, string>();
   private readonly observed = new Map<string, string>();
   private readonly observedStats = new Map<string, FileStats>();
+  private readonly remoteTrash = new WeakSet<TAbstractFile>();
   private readonly debouncers = new Map<string, { timer: ReturnType<typeof setTimeout>; run: () => Promise<void> }>();
   private readonly fileChains = new Map<string, Promise<void>>();
   private scanTimer?: ReturnType<typeof setInterval>;
@@ -138,6 +140,7 @@ export default class SyncHubPlugin extends Plugin {
         }
       }));
       this.registerEvent(this.app.vault.on("delete", (file) => {
+        if (this.remoteTrash.delete(file)) return;
         if (file instanceof TFile && this.reconciled && !this.switchingConnection && !this.remoteApplying) {
           const path = normalizeVaultPath(file.path);
           void this.serialize(path, () => this.remove(path));
@@ -258,7 +261,9 @@ export default class SyncHubPlugin extends Plugin {
       this.realtime = new RealtimeConnection(url.toString(), () => this.scheduleSync(0), async () => {
         const response = await this.http(`${endpoint}/api/v1/realtime-ticket?vault=${encodeURIComponent(selector)}`, "GET");
         if (response.status !== 200) throw new Error(`Realtime authentication failed (HTTP ${response.status})`);
-        return (response.json as unknown as { ticket: string }).ticket;
+        const ticket = configObject(response.json)?.ticket;
+        if (typeof ticket !== "string" || !ticket) throw new Error("The server returned an invalid realtime ticket.");
+        return ticket;
       }, (level, message) => this.log.write(level, message), (connected) => {
         if (connected) this.scheduleSync(0);
         else this.scheduleSync(this.fallbackPollAfter);
@@ -340,10 +345,10 @@ export default class SyncHubPlugin extends Plugin {
     return next;
   }
 
-  private async http(url: string, method: string, body?: string | ArrayBuffer): Promise<{ status: number; json: ExchangeResponse; bytes: ArrayBuffer }> {
+  private async http(url: string, method: string, body?: string | ArrayBuffer): Promise<{ status: number; json: unknown; bytes: ArrayBuffer }> {
     const response = await requestUrl({ url, method, body, headers: { Authorization: `Bearer ${this.settings.apiKey}`, "Content-Type": typeof body === "string" ? "application/json" : "application/octet-stream" }, throw: false });
     const isJson = response.headers["content-type"]?.includes("application/json") ?? false;
-    return { status: response.status, json: isJson ? response.json as ExchangeResponse : {} as ExchangeResponse, bytes: response.arrayBuffer };
+    return { status: response.status, json: isJson ? response.json : undefined, bytes: response.arrayBuffer };
   }
 
   private scheduleFile(file: TFile) {
@@ -404,7 +409,7 @@ export default class SyncHubPlugin extends Plugin {
     this.cancelCapture(oldPath);
     const content = this.pendingWrites.get(oldPath);
     this.pendingWrites.delete(oldPath);
-    if (!this.isSyncable(path) || this.isConfigPath(oldPath)) return;
+    if (!this.isSyncable(path) || this.isLocalOnlyPath(oldPath)) return;
     await this.withDocuments([oldPath, path], async () => {
       await this.outbox?.enqueue({ eventId: crypto.randomUUID(), deviceId: this.settings.deviceId,
         sequence: ++this.settings.sequence, operation: "rename", path, oldPath });
@@ -529,7 +534,9 @@ export default class SyncHubPlugin extends Plugin {
         const realtimeConnected = !!this.realtime?.isConnected;
         const response = await this.http(`${this.settings.serverUrl.replace(/\/$/, "")}/api/v1/sync/exchange?vault=${encodeURIComponent(this.vaultSelector())}`, "POST", JSON.stringify({ vault: this.vaultSelector(), deviceId: this.settings.deviceId, cursor: this.settings.cursor, cursorEventId: this.settings.cursorEventId, expectEmpty: this.settings.expectEmpty, realtimeConnected, events }));
         if (response.status !== 200) {
-          const { code, error } = response.json as ExchangeResponse & { code?: string; error?: string };
+          const body = configObject(response.json);
+          const error = typeof body?.error === "string" ? body.error : undefined;
+          const code = body?.code;
           if (code === "SYNC_HISTORY_CHANGED" || (response.status === 400 && error?.startsWith("Device cursor is ahead"))) {
             this.historyBlocked = true;
             this.report("Sync is paused", error ?? "Check the vault connection and server backup.");
@@ -540,7 +547,11 @@ export default class SyncHubPlugin extends Plugin {
           }
           throw new Error(`HTTP ${response.status}: ${error ?? "Unknown server error"}`);
         }
-        const result = response.json;
+        const result = parseExchangeResponse(response.json, cursorBefore, new Set(events.map((event) => event.eventId)));
+        if (result.cursor === cursorBefore && result.cursorEventId && this.settings.cursorEventId &&
+            result.cursorEventId !== this.settings.cursorEventId) {
+          throw new Error("The server returned an invalid sync checkpoint.");
+        }
         accepted += result.accepted.length;
         received += result.events.filter((event) => event.deviceId !== this.settings.deviceId).length;
         const pendingInitializations = new Map((this.outbox?.pending() ?? []).filter((event) => event.initialize).map((event) => [event.eventId, event]));
@@ -563,10 +574,8 @@ export default class SyncHubPlugin extends Plugin {
         }
         const acknowledged = [...confirmedInitializations, ...[...result.accepted, ...result.duplicate]
           .filter((id) => !pendingInitializations.has(id))];
-        const cursor = Math.max(result.cursor, cursorBefore);
-        const cursorEventId = result.cursor >= cursorBefore
-          ? result.cursorEventId ?? result.events.at(-1)?.eventId ?? this.settings.cursorEventId
-          : this.settings.cursorEventId;
+        const cursor = result.cursor;
+        const cursorEventId = result.cursorEventId ?? result.events.at(-1)?.eventId ?? this.settings.cursorEventId;
         const settingsChanged = cursor !== cursorBefore || cursorEventId !== this.settings.cursorEventId ||
           this.settings.expectEmpty !== undefined;
         if (settingsChanged || acknowledged.length) await this.checkpoints?.flush();
@@ -614,7 +623,7 @@ export default class SyncHubPlugin extends Plugin {
   }
 
   private async applyRemote(event: StoredSyncEvent) {
-    if (!this.isSyncable(event.path) || (event.oldPath && this.isConfigPath(event.oldPath))) return;
+    if (!this.isSyncable(event.path) || (event.oldPath && this.isLocalOnlyPath(event.oldPath))) return;
     this.remoteApplying = true;
     try {
     if (event.operation === "rename" && event.oldPath) {
@@ -641,8 +650,18 @@ export default class SyncHubPlugin extends Plugin {
       return;
     }
     if (event.operation === "delete") {
+      this.cancelCapture(event.path);
+      await this.fileChains.get(event.path);
       const file = this.app.vault.getAbstractFileByPath(event.path);
-      if (file) await this.app.vault.delete(file);
+      if (file) {
+        this.remoteTrash.add(file);
+        try {
+          await this.app.fileManager.trashFile(file);
+        } catch (error) {
+          this.remoteTrash.delete(file);
+          throw error;
+        }
+      }
       this.observed.delete(event.path);
       this.observedStats.delete(event.path);
       this.pendingWrites.delete(event.path);
@@ -865,12 +884,12 @@ export default class SyncHubPlugin extends Plugin {
     }
   }
 
-  private isConfigPath(path: string) {
-    return [this.app.vault.configDir, ".obsidian"].some((directory) => path === directory || path.startsWith(`${directory}/`));
+  private isLocalOnlyPath(path: string) {
+    return [this.app.vault.configDir, ".obsidian", ".trash"].some((directory) => path === directory || path.startsWith(`${directory}/`));
   }
 
   private isSyncable(path: string) {
-    return !this.ignored.ignores(path) && !this.isConfigPath(path);
+    return !this.ignored.ignores(path) && !this.isLocalOnlyPath(path);
   }
 
   private async publishObsidianConfig(manual: boolean) {
@@ -937,11 +956,11 @@ export default class SyncHubPlugin extends Plugin {
     while (hasMore) {
       const response = await this.http(`${this.settings.serverUrl}/api/v1/sync/pull?vault=${encodeURIComponent(this.vaultSelector())}&cursor=${cursor}`, "GET");
       if (response.status !== 200) throw new Error(`Could not load the remote vault (HTTP ${response.status}).`);
-      if (response.json.hasMore && response.json.cursor <= cursor) throw new Error("The vault returned an invalid cursor.");
-      for (const event of response.json.events) remote.append(event);
-      cursor = response.json.cursor;
-      cursorEventId = response.json.cursorEventId ?? response.json.events.at(-1)?.eventId ?? cursorEventId;
-      hasMore = response.json.hasMore;
+      const page = parseSyncPage(response.json, cursor);
+      for (const event of page.events) remote.append(event);
+      cursor = page.cursor;
+      cursorEventId = page.cursorEventId ?? page.events.at(-1)?.eventId ?? cursorEventId;
+      hasMore = page.hasMore;
     }
 
     const files = remote.files().filter(({ path }) => this.isSyncable(path));

@@ -42,6 +42,9 @@ it("exposes actual open state and signals a catch-up on open or disconnect", asy
   socket.onopen?.();
   expect(connection.isConnected).toBe(true);
   expect(onStatus).toHaveBeenLastCalledWith(true);
+  socket.onmessage?.({ data: "null" });
+  socket.onmessage?.({ data: "not json" });
+  expect(onChange).not.toHaveBeenCalled();
   socket.onmessage?.({ data: '{"type":"changed"}' });
   expect(onChange).toHaveBeenCalledOnce();
   expect(socket.send).not.toHaveBeenCalled();

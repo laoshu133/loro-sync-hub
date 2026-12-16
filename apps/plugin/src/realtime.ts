@@ -1,3 +1,4 @@
+import { configObject } from "@sync-hub/protocol";
 import { isOffline } from "./sync-timing";
 
 export class RealtimeConnection {
@@ -54,9 +55,10 @@ export class RealtimeConnection {
         }, 5000);
       };
       socket.onmessage = (message) => {
-        if (this.socket !== socket) return;
+        const data: unknown = message.data;
+        if (this.socket !== socket || typeof data !== "string") return;
         try {
-          if (JSON.parse(message.data).type === "changed") this.onChange();
+          if (configObject(JSON.parse(data))?.type === "changed") this.onChange();
         } catch { /* Invalid notifications are ignored; HTTP remains authoritative. */ }
       };
       socket.onclose = (event) => {

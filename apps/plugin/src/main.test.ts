@@ -34,9 +34,14 @@ function file(path: string, mtime: number, size: number) {
   return Object.assign(Object.create(TFile.prototype) as TFile, { path, stat: { ctime: 0, mtime, size } });
 }
 
+function deleted(path: string, eventId: string, cursor: number, deviceId = "remote"): StoredSyncEvent {
+  return { path, eventId, cursor, deviceId, operation: "delete", sequence: 1, createdAt: "" };
+}
+
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 it("filters unchanged text and binary files before reading them in reconciliation", async () => {
@@ -83,6 +88,54 @@ it("keeps the pending editor change when Obsidian emits a save during the deboun
   expect(prepare.captureText).not.toHaveBeenCalledWith("note.md", "old");
 });
 
+it("trashes remote deletions without echoing delayed events or uploading the local trash", async () => {
+  vi.useFakeTimers();
+  const { plugin, prepare } = fixture();
+  const note = file("note.md", 100, 3);
+  const trashed = file(".trash/note.md", 101, 3);
+  let localFile: TFile | undefined = note;
+  let onDelete: ((file: TFile) => void) | undefined;
+  const trashFile = vi.fn(async () => { localFile = undefined; });
+  const read = vi.fn(async () => "abc");
+  prepare.app = {
+    vault: {
+      configDir: ".obsidian",
+      on: (name: string, callback: (file: TFile) => void) => {
+        if (name === "delete") onDelete = callback;
+      },
+      getAbstractFileByPath: () => localFile,
+      getFiles: () => [trashed],
+      read,
+    },
+    fileManager: { trashFile },
+    workspace: { on() {}, onLayoutReady: (ready: () => void) => ready() },
+  };
+  Object.assign(prepare, {
+    manifest: { id: "test" },
+    loadData: async () => null,
+    registerView() {}, registerEvent() {}, addCommand() {}, addSettingTab() {},
+    addStatusBarItem: () => ({ setText() {} }),
+  });
+  await plugin.onload();
+  prepare.reconciled = true;
+  prepare.enqueue = vi.fn(async () => {});
+
+  await prepare.applyRemote(deleted("note.md", "remote-delete", 1));
+  expect(trashFile).toHaveBeenCalledExactlyOnceWith(note);
+  expect(onDelete).toBeDefined();
+  onDelete?.(note);
+  prepare.scheduleFile(trashed);
+  await prepare.reconcileLocalVault();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(read).not.toHaveBeenCalled();
+  expect(prepare.enqueue).not.toHaveBeenCalled();
+
+  onDelete?.(file("note.md", 102, 3));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(prepare.enqueue).toHaveBeenCalledExactlyOnceWith({ operation: "delete", path: "note.md" });
+  await plugin.onunload();
+});
+
 it("merges edits still waiting for the editor debounce before applying a remote update", async () => {
   vi.useFakeTimers();
   const { prepare } = fixture();
@@ -105,13 +158,13 @@ it("merges edits still waiting for the editor debounce before applying a remote 
 it("sends realtime status and keeps idle polls write-free while WS is connected", async () => {
   vi.useFakeTimers();
   const { plugin, prepare } = fixture();
-  plugin.settings = { ...plugin.settings, serverUrl: "https://example.test", vaultName: "vault", apiKey: "key", cursor: 2, cursorEventId: "stored" };
+  plugin.settings = { ...plugin.settings, serverUrl: "https://example.test", vaultName: "vault", apiKey: "key", deviceId: "local", cursor: 2, cursorEventId: "stored" };
   prepare.reconciled = true;
   prepare.syncCompleted = true;
   prepare.realtime = { isConnected: true };
   prepare.saveData = vi.fn(async () => {});
   prepare.publishObsidianConfig = vi.fn(async () => {});
-  const exchange = { status: 200, json: { accepted: [], duplicate: [], events: [], cursor: 2, cursorEventId: "stored", pollAfterMs: 5000 } };
+  const exchange = { status: 200, json: { accepted: [], duplicate: [], events: [] as StoredSyncEvent[], cursor: 2, cursorEventId: "stored", hasMore: false, pollAfterMs: 5000 } };
   prepare.http = vi.fn(async () => exchange);
 
   await plugin.sync();
@@ -124,6 +177,7 @@ it("sends realtime status and keeps idle polls write-free while WS is connected"
 
   exchange.json.cursor++;
   exchange.json.cursorEventId = "new";
+  exchange.json.events = [deleted("note.md", "new", 3, "local")];
   await plugin.sync();
   expect(prepare.saveData).toHaveBeenCalledOnce();
 });
@@ -131,17 +185,23 @@ it("sends realtime status and keeps idle polls write-free while WS is connected"
 it("shows manual sync progress, flushes the editor debounce and reports completion", async () => {
   vi.useFakeTimers();
   const { plugin, prepare } = fixture();
-  plugin.settings = { ...plugin.settings, serverUrl: "https://example.test", vaultName: "vault", apiKey: "key" };
+  plugin.settings = { ...plugin.settings, serverUrl: "https://example.test", vaultName: "vault", apiKey: "key", deviceId: "local" };
   prepare.app = { vault: { configDir: ".obsidian", getAbstractFileByPath: () => null } };
   prepare.reconciled = true;
   prepare.syncCompleted = true;
   prepare.captureText = vi.fn(async () => true);
   prepare.publishObsidianConfig = vi.fn(async () => {});
+  prepare.saveData = vi.fn(async () => {});
+  const event = deleted("note.md", "one", 1, "local");
+  let pendingEvents: SyncEvent[] = [event];
+  prepare.outbox = Object.assign({ pending: () => pendingEvents }, {
+    acknowledge: async () => { pendingEvents = []; },
+  });
   const listener = vi.fn();
   const unsubscribe = plugin.subscribeSyncStatus(listener);
   prepare.http = vi.fn(async () => {
     expect(prepare.captureText).toHaveBeenCalledExactlyOnceWith("note.md", "pending edit");
-    return { status: 200, json: { accepted: ["one"], duplicate: [], events: [], cursor: 0, pollAfterMs: 5000 } };
+    return { status: 200, json: { accepted: ["one"], duplicate: [], events: [event], cursor: 1, hasMore: false, pollAfterMs: 5000 } };
   });
 
   prepare.scheduleEditor("note.md", "pending edit");
@@ -151,6 +211,46 @@ it("shows manual sync progress, flushes the editor debounce and reports completi
   expect(listener).toHaveBeenCalledWith(expect.objectContaining({ running: true, text: "Syncing… 1 sent, 0 received." }));
   expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ running: false, lastSuccess: expect.any(Date) }));
   unsubscribe();
+});
+
+it.each([
+  { accepted: ["unsent"] },
+  { duplicate: [null] },
+  { cursor: 100 },
+  { cursor: 2, cursorEventId: "different", events: [] },
+  { pollAfterMs: 2 ** 31 },
+  { events: [deleted("note.md", "remote-delete", 3), deleted("other.md", "out-of-order", 2)] },
+])("preserves vault, queue and cursor when the exchange is malformed (%j)", async (invalid) => {
+  vi.useFakeTimers();
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const { plugin, prepare } = fixture();
+  plugin.settings = { ...plugin.settings, serverUrl: "https://example.test", vaultName: "vault", apiKey: "key", deviceId: "local", cursor: 2, cursorEventId: "saved" };
+  prepare.reconciled = true;
+  const local = deleted("local.md", "sent", 3, "local");
+  const acknowledge = vi.fn();
+  prepare.outbox = Object.assign({ pending: () => [local] }, { acknowledge });
+  prepare.saveData = vi.fn(async () => {});
+  const trashFile = vi.fn();
+  prepare.app = {
+    vault: { configDir: ".obsidian", getAbstractFileByPath: () => file("note.md", 100, 3) },
+    fileManager: { trashFile },
+  };
+  prepare.http = vi.fn(async () => ({ status: 200, json: {
+    accepted: ["sent"], duplicate: [], events: [deleted("note.md", "remote-delete", 3)],
+    cursor: 3, hasMore: false, pollAfterMs: 5000, ...invalid,
+  } }));
+  const status = vi.fn();
+  plugin.subscribeSyncStatus(status);
+
+  await plugin.sync();
+
+  expect(trashFile).not.toHaveBeenCalled();
+  expect(acknowledge).not.toHaveBeenCalled();
+  expect(prepare.saveData).not.toHaveBeenCalled();
+  expect(plugin.settings).toMatchObject({ cursor: 2, cursorEventId: "saved" });
+  expect(prepare.outbox.pending()).toEqual([local]);
+  expect(status).toHaveBeenLastCalledWith(expect.objectContaining({ text: expect.stringContaining("Sync failed") }));
+  expect(logged).toHaveBeenCalledOnce();
 });
 
 it("shows why manual sync cannot start when offline", async () => {
