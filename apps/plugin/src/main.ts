@@ -1,4 +1,4 @@
-import { ensureLoroReady, Outbox, VaultDocuments, readDocumentText, type OutboxStorage } from "@sync-hub/core/plugin";
+import { ensureLoroReady, Outbox, VaultDocuments, type OutboxStorage } from "@sync-hub/core/plugin";
 import { hashContent, IgnoreRules, isTextPath, normalizeName, normalizeVaultPath, type ExchangeResponse, type StoredSyncEvent, type SyncEvent } from "@sync-hub/protocol";
 import { type ButtonComponent, MarkdownView, Modal, Notice, Platform, Plugin, PluginSettingTab, requestUrl, Setting, TFile, type App } from "obsidian";
 import { RealtimeConnection } from "./realtime";
@@ -277,11 +277,10 @@ export default class SyncHubPlugin extends Plugin {
     this.debouncers.clear();
     this.realtime?.stop();
     if (this.scanTimer) clearInterval(this.scanTimer);
-    this.app.workspace.detachLeavesOfType(SYNC_LOG_VIEW);
     try {
       await this.syncingPromise;
       for (const [path, content] of this.pendingWrites) {
-        this.serialize(path, () => this.captureText(path, content));
+        void this.serialize(path, () => this.captureText(path, content));
       }
       await Promise.allSettled(this.fileChains.values());
       await this.checkpoints?.flush();

@@ -5,6 +5,7 @@ import ObsidianBookmarks from './ObsidianBookmarks';
 import { currentSyncHubVault, shortcutsApi, type ShortcutKind, type VaultShortcut } from '../api';
 import { useStore } from '../store';
 import { fileName } from '../paths';
+import { copyText } from '../clipboard';
 import styles from './ShortcutsPanel.module.css';
 
 function linkUrl(code: string) {
@@ -59,28 +60,8 @@ export default function ShortcutsPanel({ kind }: { kind: ShortcutKind }) {
   };
 
   const copyLink = async (anchor: HTMLAnchorElement) => {
-    if (navigator.clipboard?.writeText) {
-      try {
-        await navigator.clipboard.writeText(anchor.href);
-        setNotice('Link copied');
-        return;
-      } catch {
-        // Select the URL for manual copy when clipboard access is unavailable.
-      }
-    }
-    const field = document.createElement('textarea');
-    field.value = anchor.href;
-    field.style.position = 'fixed';
-    field.style.opacity = '0';
-    document.body.append(field);
-    try {
-      field.select();
-      setNotice(document.execCommand('copy') ? 'Link copied' : 'Use the link menu to copy its address');
-    } catch {
-      setNotice('Use the link menu to copy its address');
-    } finally {
-      field.remove();
-    }
+    const copied = await copyText(anchor.href);
+    setNotice(copied ? 'Link copied' : 'Use the link menu to copy its address');
   };
 
   return <>

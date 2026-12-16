@@ -8,6 +8,8 @@ Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](
 
 The plugin requires an account on a Sync Hub server to create a remote vault and generate a device API key. The device key authenticates the plugin to the server you configure. The plugin sends note changes, attachments, their paths, and supported Obsidian configuration (such as workspace layouts and template settings) over the network to that server. The plugin stores the device key locally and keeps its connection data and Loro snapshots in the plugin directory.
 
+The plugin enumerates vault files to find changes and reconcile deletions after connecting. File synchronization skips paths matched by the ignore rules in plugin settings. Only the Sync Hub server you configure receives the sync data.
+
 ## Scope
 
 - One TypeScript monorepo for the Obsidian desktop/mobile plugin, Next.js server, and shared Loro logic.
@@ -40,9 +42,9 @@ pnpm install
 npm run dev
 ```
 
-Run `pnpm typecheck`, `pnpm test`, and `pnpm build` to check changes.
+Run `pnpm typecheck`, `pnpm test`, `pnpm build` for the plugin, and `pnpm build:server` for the Web application.
 
-The plugin build produces `apps/plugin/main.js`. Install it alongside the root `manifest.json` and `apps/plugin/styles.css` in a test vault's `.obsidian/plugins/loro-sync-hub/` directory.
+The root build writes `main.js` beside `manifest.json` and leaves the workspace output in `apps/plugin/main.js`. Install `main.js`, `manifest.json`, and `apps/plugin/styles.css` in a test vault's `.obsidian/plugins/loro-sync-hub/` directory.
 
 The plugin settings show the sync status above **Sync now**. Use **Open sync log** to see recent results and failures. The log keeps up to 200 entries for the current plugin session.
 

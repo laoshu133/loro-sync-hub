@@ -26,6 +26,21 @@ export function pluginBuildOptions(production) {
         build.onResolve({ filter: /^\.\/runtime\.js$/ }, (args) => ({
           path: path.resolve(args.resolveDir, "runtime-plugin.ts"),
         }));
+        build.onLoad({ filter: /[/\\]loro-crdt[/\\]web[/\\]loro_wasm\.js$/ }, ({ path: sourcePath }) => {
+          const source = readFileSync(sourcePath, "utf8");
+          const dynamicGlobalLookup = "const ret = new Function(getStringFromWasm0(arg0, arg1));";
+          if (source.split(dynamicGlobalLookup).length !== 2) {
+            throw new Error("Review the Loro WebAssembly global lookup before updating loro-crdt.");
+          }
+          // wasm-bindgen falls back to constructing a function with the body "return this".
+          // Supply that specific operation without evaluating a string.
+          const contents = source.replace(dynamicGlobalLookup, `
+            if (getStringFromWasm0(arg0, arg1) !== "return this") {
+                throw new Error("Unexpected Loro global lookup");
+            }
+            const ret = () => globalThis;`);
+          return { contents };
+        });
       },
     }],
   };

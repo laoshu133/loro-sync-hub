@@ -14,6 +14,7 @@ beforeAll(async () => {
   expect(outputFiles[0].path).toMatch(/\/main\.js$/);
   expect(outputFiles[0].contents.byteLength).toBeLessThan(1.7 * 1024 ** 2);
   bundle = outputFiles[0].text;
+  expect(bundle).not.toMatch(/\b(?:new\s+Function|eval)\s*\(/);
 });
 
 it.each([["WebView", DecompressionStream], ["WebView without DecompressionStream", undefined]])(
@@ -23,7 +24,7 @@ it.each([["WebView", DecompressionStream], ["WebView without DecompressionStream
     const require = vi.fn((id) => {
       if (id === "obsidian") return obsidian;
       throw new Error(`Unexpected module in the plugin bundle: ${id}`);
-    });
+    }, { codeGeneration: { strings: false, wasm: true } });
     runInNewContext(bundle, {
       module, require, atob, btoa, Blob, Response, TextDecoder, TextEncoder, crypto, DecompressionStream: decompress,
     });

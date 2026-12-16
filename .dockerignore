@@ -3,6 +3,7 @@
 **/.next
 **/dist
 apps/plugin/main.js
+main.js
 apps/plugin/data.json
 apps/plugin/connection.json
 .env

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-// Fuentes de la carpeta fonts/ del servidor: se registran con @font-face al entrar en la app
+// Register fonts from the server when the workspace loads.
 interface ServerFont {
   file: string;
   family: string;
@@ -14,20 +14,20 @@ interface ServerFontsStore {
 
 export const useServerFonts = create<ServerFontsStore>(() => ({ families: [] }));
 
-const STYLE_ID = 'server-fonts';
+let registeredFonts: FontFace[] = [];
 
 const FORMATS: Record<string, string> = { woff2: 'woff2', woff: 'woff', ttf: 'truetype', otf: 'opentype' };
 
 const fontFace = (f: ServerFont) => {
-  const ext = f.file.split('.').pop()!.toLowerCase();
+  const ext = f.file.split('.').pop()?.toLowerCase() ?? '';
+  const format = FORMATS[ext];
+  if (!format) return null;
   const url = `/api/fonts/file/${encodeURIComponent(f.file)}`;
-  return `@font-face {
-  font-family: "${f.family}";
-  src: url("${url}") format("${FORMATS[ext]}");
-  font-weight: ${f.weight};
-  font-style: ${f.style};
-  font-display: swap;
-}`;
+  return new FontFace(f.family, `url("${url}") format("${format}")`, {
+    weight: f.weight,
+    style: f.style,
+    display: 'swap',
+  });
 };
 
 // Sin sesión o con un servidor antiguo simplemente no hay fuentes propias
@@ -40,12 +40,9 @@ export const loadServerFonts = async () => {
   } catch {
     return;
   }
-  let style = document.getElementById(STYLE_ID);
-  if (!style) {
-    style = document.createElement('style');
-    style.id = STYLE_ID;
-    document.head.appendChild(style);
-  }
-  style.textContent = fonts.map(fontFace).join('\n');
-  useServerFonts.setState({ families: [...new Set(fonts.map((f) => f.family))] });
+  const nextFonts = fonts.map(fontFace).filter((font) => font !== null);
+  for (const font of registeredFonts) document.fonts.delete(font);
+  for (const font of nextFonts) document.fonts.add(font);
+  registeredFonts = nextFonts;
+  useServerFonts.setState({ families: [...new Set(nextFonts.map((font) => font.family))] });
 };

@@ -2,25 +2,22 @@ name: Release Obsidian plugin
 
 on:
   push:
-    branches: [master]
-    paths:
-      - apps/plugin/**
-      - packages/core/**
-      - packages/protocol/**
-      - manifest.json
-      - .github/workflows/release-plugin.yml
     tags:
       - '[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
+  artifact-metadata: write
 
 concurrency:
   group: release-obsidian-plugin
 
 jobs:
   release:
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -36,49 +33,31 @@ jobs:
           pnpm --filter @sync-hub/protocol test
           pnpm --filter @sync-hub/core test
           pnpm --filter @sync-hub/plugin test
-          pnpm --filter @sync-hub/plugin build
+          pnpm build
       - name: Package plugin
-        env:
-          RELEASE_DIR: ${{ runner.temp }}/obsidian-sync-hub
         run: |
-          mkdir -p "$RELEASE_DIR"
-          cp manifest.json apps/plugin/{main.js,styles.css} "$RELEASE_DIR/"
-          cd "$RELEASE_DIR"
-          zip -q obsidian-sync-hub.zip main.js manifest.json styles.css
-          node --input-type=module <<'JS'
-          import { createHash } from "node:crypto";
-          import { readFileSync, writeFileSync } from "node:fs";
-
-          const { version } = JSON.parse(readFileSync("manifest.json", "utf8"));
-          const files = ["main.js", "manifest.json", "styles.css", "obsidian-sync-hub.zip"];
-          const sha256 = Object.fromEntries(files.map((file) => [
-            file, createHash("sha256").update(readFileSync(file)).digest("hex"),
-          ]));
-          const release = { version, commit: process.env.GITHUB_SHA, builtAt: new Date().toISOString(), sha256 };
-          writeFileSync("release.json", JSON.stringify(release, null, 2) + "\n");
-          JS
+          dir="$RUNNER_TEMP/loro-sync-hub"
+          mkdir -p "$dir"
+          cp main.js manifest.json apps/plugin/styles.css "$dir/"
+      - name: Attest plugin assets
+        uses: actions/attest@v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/loro-sync-hub/main.js
+            ${{ runner.temp }}/loro-sync-hub/manifest.json
+            ${{ runner.temp }}/loro-sync-hub/styles.css
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_DIR: ${{ runner.temp }}/obsidian-sync-hub
+          RELEASE_DIR: ${{ runner.temp }}/loro-sync-hub
         run: |
           tag=$(node -p 'require("./manifest.json").version')
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            if [[ "$GITHUB_REF_NAME" != "$tag" ]]; then
-              echo "Release tag must match manifest version $tag."
-              exit 1
-            fi
-          else
-            tag_ref="refs/tags/$tag"
-            remote_tag=$(git ls-remote --refs origin "$tag_ref" | cut -f1)
-            if [[ -n "$remote_tag" && "$remote_tag" != "$GITHUB_SHA" ]]; then
-              echo "Version $tag has already been released. Bump the manifest version to publish."
-              exit 0
-            fi
-            git push origin "$GITHUB_SHA:$tag_ref"
+          if [[ "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "Release tag must match manifest version $tag."
+            exit 1
           fi
 
-          assets=("$RELEASE_DIR"/{main.js,manifest.json,styles.css,obsidian-sync-hub.zip,release.json})
+          assets=("$RELEASE_DIR"/{main.js,manifest.json,styles.css})
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --latest

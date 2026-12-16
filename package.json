@@ -7,7 +7,8 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "build": "pnpm --filter @sync-hub/server build",
+    "build": "pnpm --filter @sync-hub/plugin build && node -e \"require('node:fs').copyFileSync('apps/plugin/main.js', 'main.js')\"",
+    "build:server": "pnpm --filter @sync-hub/server build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "dev": "pnpm --filter @sync-hub/server dev",

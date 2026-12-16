@@ -20,7 +20,8 @@ import {
 import { embedSection, getEmbedContent, getEmbedsVersion, refreshEmbeds, subscribeEmbeds } from '../noteEmbeds';
 import { cancelPendingSave, NOTES_CHANGED, saveNote } from './Editor';
 import { highlightCodeBlocks } from '../codeHighlight';
-import { cachedDiagram, currentDiagramTheme, renderMermaidDiagrams } from '../mermaidDiagrams';
+import { currentDiagramTheme, renderMermaidDiagrams } from '../mermaidDiagrams';
+import { copyText } from '../clipboard';
 import { t, useI18n } from '../i18n';
 import { fileName } from '../paths';
 
@@ -369,12 +370,9 @@ const COPY_ICON =
 const CHECK_ICON =
   '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
 
-// Diagramas ```mermaid: si ya se dibujaron se pintan desde la caché; si no, se muestra
-// el código fuente hasta que renderMermaidDiagrams los sustituye
+// Show source until the sanitized diagram is ready to insert.
 function renderMermaidFence(source: string) {
-  const svg = cachedDiagram(source, currentDiagramTheme());
   const attr = `data-source="${md.utils.escapeHtml(source)}"`;
-  if (svg) return `<div class="mermaid-diagram is-rendered" ${attr}>${svg}</div>\n`;
   return `<div class="mermaid-diagram" ${attr}><pre><code>${md.utils.escapeHtml(source)}</code></pre></div>\n`;
 }
 
@@ -388,28 +386,12 @@ md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   return (
     '<div class="code-block">' +
     `<div class="code-block-header">${label}` +
-    `<button type="button" class="code-block-copy" title="${copy}" aria-label="${copy}">${COPY_ICON}</button>` +
+    `<button type="button" class="code-block-copy" title="${copy}" aria-label="${copy}"><span aria-hidden="true">${COPY_ICON}</span><span aria-hidden="true">${CHECK_ICON}</span></button>` +
     '</div>' +
     defaultFence(tokens, idx, options, env, self) +
     '</div>'
   );
 };
-
-async function copyText(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    // Fallback for non-secure contexts (http)
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    ta.remove();
-  }
-}
 
 // Clic en [[enlace]]: abre la nota (Ctrl/Cmd o botón central → pestaña nueva);
 // [[#encabezado]] o un enlace a la propia nota solo desplaza la vista
@@ -451,11 +433,10 @@ function handleContentClick(
   if (!btn) return;
   const code = btn.closest('.code-block')?.querySelector('pre code');
   if (!code) return;
-  copyText(code.textContent ?? '').then(() => {
-    btn.innerHTML = CHECK_ICON;
+  void copyText(code.textContent ?? '').then((copied) => {
+    if (!copied) return;
     btn.classList.add('copied');
     setTimeout(() => {
-      btn.innerHTML = COPY_ICON;
       btn.classList.remove('copied');
     }, 1500);
   });

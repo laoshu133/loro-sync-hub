@@ -3,6 +3,8 @@
 // tiene un diagrama. Los SVG generados se guardan en caché para no volver a
 // dibujarlos (ni parpadear) cada vez que la vista se repinta.
 
+import DOMPurify from 'dompurify';
+
 type Mermaid = typeof import('mermaid').default;
 
 // Solo los diagramas habituales. Mermaid registra de serie los que usan el parser de Langium
@@ -149,12 +151,10 @@ export const currentDiagramTheme = (): DiagramTheme =>
   document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
 
 const MAX_CACHE = 100;
-const svgCache = new Map<string, string>();
+const svgCache = new Map<string, DocumentFragment>();
 const cacheKey = (source: string, theme: DiagramTheme) => `${theme}\n${source}`;
 
-export const cachedDiagram = (source: string, theme: DiagramTheme) => svgCache.get(cacheKey(source, theme));
-
-function remember(key: string, svg: string) {
+function remember(key: string, svg: DocumentFragment) {
   svgCache.delete(key);
   svgCache.set(key, svg);
   if (svgCache.size > MAX_CACHE) svgCache.delete(svgCache.keys().next().value!);
@@ -176,6 +176,7 @@ export function renderMermaidDiagrams(root: HTMLElement, errorLabel: string) {
           startOnLoad: false,
           // 'strict' sanea las etiquetas y desactiva los clics que ejecutan JavaScript
           securityLevel: 'strict',
+          htmlLabels: false,
           theme: theme === 'light' ? 'default' : 'dark',
           // Mermaid mide el texto con esta fuente: tiene que ser la real, no 'inherit'
           fontFamily: getComputedStyle(document.body).fontFamily,
@@ -192,11 +193,17 @@ export function renderMermaidDiagrams(root: HTMLElement, errorLabel: string) {
           if (!svg) {
             // parse lanza con un mensaje legible y no deja restos en el DOM si falla
             await mermaid.parse(source);
-            ({ svg } = await mermaid.render(`mermaid-${++nextId}`, source));
+            const rendered = await mermaid.render(`mermaid-${++nextId}`, source);
+            const sanitized = DOMPurify.sanitize(rendered.svg, {
+              USE_PROFILES: { svg: true, svgFilters: true },
+              RETURN_DOM_FRAGMENT: true,
+            });
+            if (!sanitized?.querySelector('svg')) throw new Error('No SVG in the rendered diagram');
+            svg = sanitized;
             remember(key, svg);
           }
           if (!block.isConnected) continue;
-          block.innerHTML = svg;
+          block.replaceChildren(svg.cloneNode(true));
           block.classList.add('is-rendered');
         } catch (err) {
           if (!block.isConnected) continue;
